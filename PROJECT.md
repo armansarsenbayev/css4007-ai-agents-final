@@ -13,7 +13,7 @@ All schedules, fees and rules in [data/](data/) are mock data for a fictional te
 - System prompt v1: language rule for Kazakh, Russian, English and mixed messages, and the JSON output format.
 - Tools (week 13) in [ielts_agent/tools.py](ielts_agent/tools.py): JSON schemas of the four core functions, argument validation before every call, safe execution that never raises, and a JSONL log of every tool call in `logs/tool_calls.jsonl` (gitignored).
 - Agent in [ielts_agent/agent.py](ielts_agent/agent.py): the model chooses the tools itself (also several in parallel), the results go back with the same `tool_call_id`, and the final JSON answer is validated. System prompt v2 includes today's date.
-- 130 pytest tests that run without an API key (the agent is tested with a scripted fake model).
+- 131 pytest tests that run without an API key (the agent is tested with a scripted fake model).
 
 Not yet: chained tool calls over several rounds with a round limit (week 14).
 
