@@ -1,8 +1,10 @@
 """Command line entry point.
 
-Ask the assistant (structured, validated answer):
+Ask the assistant (the model chooses tools, the answer is validated):
     python -m ielts_agent "Is there an IELTS test in Almaty in December?"
-    python -m ielts_agent --json "Алматыда желтоқсанда тест бар ма?"
+    python -m ielts_agent --trace "Алматыда желтоқсанда тест бар ма?"   # also print the tool calls
+    python -m ielts_agent --json "..."                                  # full structured answer
+    python -m ielts_agent --no-tools "..."                              # week 12 mode, no tools
 
 Call a core function directly with JSON arguments (no model involved):
     python -m ielts_agent --call find_test_sessions '{"city": "Алматы", "module": "academic"}'
@@ -14,6 +16,7 @@ import argparse
 import json
 import sys
 
+from .agent import run_agent
 from .answer import validate_answer
 from .core import FUNCTIONS
 from .model_client import ModelError, complete
@@ -52,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("text", help="a question in Kazakh, Russian or English, or JSON arguments with --call")
     parser.add_argument("--json", action="store_true", help="print the full structured answer and usage")
     parser.add_argument("--call", metavar="FUNCTION", help=f"run a core function: {', '.join(FUNCTIONS)}")
+    parser.add_argument("--trace", action="store_true", help="print every tool call and its result")
+    parser.add_argument("--no-tools", action="store_true", help="answer without tools (prompt v1)")
     args = parser.parse_args(argv)
     # The Windows console code page cannot print Kazakh letters; force UTF-8 output.
     if hasattr(sys.stdout, "reconfigure"):
@@ -66,18 +71,31 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: the question is empty.", file=sys.stderr)
         return 2
     try:
-        reply, check = ask(args.text)
+        if args.no_tools:
+            reply, check = ask(args.text)
+            answer, errors = check.answer, check.errors
+            usage = (f"[{reply.model} | no tools | {reply.input_tokens} in / {reply.output_tokens} out tokens | "
+                     f"{reply.seconds:.2f}s | ${reply.cost_usd:.6f}")
+        else:
+            res = run_agent(args.text, complete_fn=complete)
+            answer, errors = res.answer, res.errors
+            usage = (f"[{res.model} | tools: {', '.join(res.tools_called) or 'none'} | "
+                     f"{res.model_calls} model calls | {res.input_tokens} in / {res.output_tokens} out tokens | "
+                     f"{res.seconds:.2f}s | ${res.cost_usd:.6f}")
+            if args.trace:
+                for t in res.trace:
+                    print(f"-> {t['tool']}({t['arguments']})")
+                    print("   " + json.dumps(t["result"], ensure_ascii=False))
+                print()
     except ModelError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
-    usage = (f"[{reply.model} | {reply.input_tokens} in / {reply.output_tokens} out tokens | "
-             f"{reply.seconds:.2f}s | ${reply.cost_usd:.6f} | validation: "
-             f"{'ok' if check.ok else 'FAILED - ' + '; '.join(check.errors)}]")
+    usage += f" | validation: {'ok' if not errors else 'FAILED - ' + '; '.join(errors)}]"
     if args.json:
-        print(json.dumps(check.answer, ensure_ascii=False, indent=2))
+        print(json.dumps(answer, ensure_ascii=False, indent=2))
     else:
-        print(check.answer["answer"])
+        print(answer["answer"])
     print("\n" + usage)
     return 0
 
