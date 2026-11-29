@@ -193,6 +193,9 @@ def calculate_change_fee(session_id, action, request_date=None, *,
     if action == "transfer":
         result |= {"allowed": rule["allowed"], "fee_kzt": rule["fee_kzt"], "policy_section": "POL-06"}
         if not rule["allowed"]:
+            # The section id is a separate field (not only inside the note text), so the model
+            # can cite it and the grounding check finds it in the tool result.
+            result["exception_policy_section"] = "POL-08"
             result["note"] = "Transfer is not possible this close to the test; medical cases are reviewed by staff (POL-08)."
     else:
         result |= {"allowed": True, "refund_percent": rule["refund_percent"],

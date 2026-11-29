@@ -79,3 +79,13 @@ def test_answer_language_must_match_cyrillic_user_message():
     assert any("does not match" in e for e in errors)
     kk = validate_answer(answer(language="ru"), FEE_RESULT, "Ауыстыру қанша тұрады?")
     assert not kk.ok and kk.answer["language"] == "kk"   # fallback in the user's language
+
+
+def test_transfer_refusal_can_cite_the_medical_exception_section():
+    # Real run, week 13: 13 days before the test the model cited POL-08 from the tool's note.
+    # The id was only inside the note text, so the grounding check rejected a correct answer.
+    refused = [{"tool": "calculate_change_fee",
+                "result": calculate_change_fee("ALA-1212-CD", "transfer", "2026-11-29")}]
+    a = answer(answer="Перенос уже невозможно.", facts=[{"label": "days before test", "value": 13}],
+               sources=["ALA-1212-CD", "TR-3", "POL-08"])
+    assert check_answer(a, refused, "Сколько стоит перенос?") == []
