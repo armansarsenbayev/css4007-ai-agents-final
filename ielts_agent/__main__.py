@@ -80,11 +80,12 @@ def main(argv: list[str] | None = None) -> int:
             res = run_agent(args.text, complete_fn=complete)
             answer, errors = res.answer, res.errors
             usage = (f"[{res.model} | tools: {', '.join(res.tools_called) or 'none'} | "
+                     f"{res.rounds} tool rounds, stop: {res.stop_reason} | "
                      f"{res.model_calls} model calls | {res.input_tokens} in / {res.output_tokens} out tokens | "
                      f"{res.seconds:.2f}s | ${res.cost_usd:.6f}")
             if args.trace:
                 for t in res.trace:
-                    print(f"-> {t['tool']}({t['arguments']})")
+                    print(f"-> round {t['round']}: {t['tool']}({t['arguments']})")
                     print("   " + json.dumps(t["result"], ensure_ascii=False))
                 print()
     except ModelError as e:

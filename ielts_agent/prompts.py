@@ -5,6 +5,7 @@ v1 (week 12): structured JSON answer with a separate language-neutral `facts` fi
 stricter language rule. No tools yet, so `facts` and `sources` must stay empty.
 v2 (week 13): the model has four tools and chooses them itself. It gets today's date (needed for
 "today" and for month names) and the rule to write search_policy queries in English.
+v3 (week 14): v2 plus several tool rounds (chained tools) with a round limit.
 """
 from datetime import date
 
@@ -118,3 +119,24 @@ and not sources. Without tool results, "facts", "sources" and "tools_used" are e
 
 def system_prompt_v2(today: date | None = None) -> str:
     return SYSTEM_PROMPT_V2.format(today=(today or date.today()).isoformat())
+
+
+# v3 (week 14): the same rules as v2, plus several tool rounds. The model sees each result
+# before it decides on the next tool, so it can chain tools; the number of rounds is limited.
+_V2_TOOLS_LINE = "You have four tools. Decide yourself which ones a question needs; you may call several at once."
+_V3_TOOLS_LINE = (
+    "You have four tools. Decide yourself which ones a question needs; you may call several at once "
+    "when they do not depend on each other. You can work in steps: after you see a result you may "
+    "call another tool, for example find_test_sessions to get a session id and then "
+    "estimate_results_date or calculate_change_fee with that id. You have at most {max_rounds} tool "
+    "rounds, so do not repeat a call with the same arguments. When you have what you need, reply "
+    "with the final JSON answer instead of a tool call. Always check a session id or a city that "
+    "the user mentions with a tool, even if it looks wrong or unknown: never say from memory that "
+    "a session or a city does not exist."
+)
+assert _V2_TOOLS_LINE in SYSTEM_PROMPT_V2
+SYSTEM_PROMPT_V3 = SYSTEM_PROMPT_V2.replace(_V2_TOOLS_LINE, _V3_TOOLS_LINE)
+
+
+def system_prompt_v3(today: date | None = None, max_rounds: int = 4) -> str:
+    return SYSTEM_PROMPT_V3.format(today=(today or date.today()).isoformat(), max_rounds=max_rounds)

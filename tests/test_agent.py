@@ -80,7 +80,8 @@ def test_tool_result_goes_back_with_the_same_id(tmp_path):
     assistant, tool_msg = second[2], second[3]
     assert assistant["tool_calls"][0]["id"] == "call_0" == tool_msg["tool_call_id"]
     assert json.loads(tool_msg["content"])["results_date"] == "2027-01-01"
-    assert "tools" not in client.requests[1]
+    # week 14: every round offers the tools again, so the model may continue with another tool
+    assert len(client.requests[1]["tools"]) == 4
     assert client.requests[1]["response_format"] == {"type": "json_object"}
 
 
@@ -163,4 +164,100 @@ def test_cli_uses_the_agent_and_prints_tools(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(cli, "complete", fake_complete)
     assert main(["--trace", "When are the results of ALA-1212-CD?"]) == 0
     out = capsys.readouterr().out
-    assert "-> estimate_results_date" in out and "tools: estimate_results_date" in out and "validation: ok" in out
+    assert "-> round 1: estimate_results_date" in out and "stop: answered" in out and "tools: estimate_results_date" in out and "validation: ok" in out
+
+
+# ---------------------------------------------------------------- week 14: the multi-round loop
+
+def test_chained_tools_session_id_then_results_date(tmp_path):
+    """The model uses the session id from round 1 as the argument of round 2."""
+    client = ScriptedClient(
+        response(tool_calls=[("find_test_sessions",
+                              '{"city": "Astana", "delivery": "paper", "date_from": "2026-12-19", "date_to": "2026-12-19"}')]),
+        response(tool_calls=[("estimate_results_date", '{"session_id": "AST-1219-PB"}')]),
+        response(answer_json(answer="Results on 2027-01-01.", facts=[{"label": "results", "value": "2027-01-01"}],
+                             sources=["AST-1219-PB", "RE-PB"], tools_used=["find_test_sessions", "estimate_results_date"])),
+    )
+    res = run("Paper test in Astana on 19 December: when are the results?", client, tmp_path)
+    assert res.errors == [] and res.stop_reason == "answered"
+    assert res.tools_called == ["find_test_sessions", "estimate_results_date"]
+    assert [t["round"] for t in res.trace] == [1, 2] and res.rounds == 2 and res.model_calls == 3
+    # round 2 request contains the result of round 1, so the model could read the id from it
+    round2_messages = client.requests[1]["messages"]
+    assert "AST-1219-PB" in round2_messages[-1]["content"] and round2_messages[-1]["role"] == "tool"
+
+
+def test_model_fixes_its_arguments_after_a_tool_error(tmp_path):
+    client = ScriptedClient(
+        response(tool_calls=[("calculate_change_fee", '{"session_id": "ALA-1212-CD", "action": "refund"}')]),
+        response(tool_calls=[("calculate_change_fee",
+                              '{"session_id": "ALA-1212-CD", "action": "cancel", "request_date": "2026-11-20"}')]),
+        response(answer_json(answer="You get 32000 KZT back.", facts=[{"label": "refund", "value": 32000}],
+                             tools_used=["calculate_change_fee"])),
+    )
+    res = run("How much do I get back if I cancel ALA-1212-CD?", client, tmp_path)
+    assert [t["ok"] for t in res.trace] == [False, True]
+    assert res.errors == [] and res.answer["facts"][0]["value"] == 32000 and res.stop_reason == "answered"
+
+
+def test_round_limit_stops_the_loop_and_asks_for_a_final_answer(tmp_path):
+    looping = [response(tool_calls=[("search_policy", f'{{"query": "late arrival {i}"}}')]) for i in range(3)]
+    client = ScriptedClient(*looping, response(answer_json(answer="Arrive 30 minutes early.", sources=["POL-03"],
+                                                           tools_used=["search_policy"])))
+    res = run_agent("Late arrival?", client=client, settings=SETTINGS, today=TODAY,
+                    log_path=tmp_path / "log.jsonl", max_rounds=3)
+    assert res.rounds == 3 and res.stop_reason == "round_limit" and res.model_calls == 4
+    last = client.requests[-1]
+    assert "tools" not in last and "round limit" in last["messages"][-1]["content"]
+    assert res.errors == [] and res.answer["needs_human"] is True   # stopped early -> a human checks
+
+
+def test_repeated_identical_call_is_not_executed_again(tmp_path):
+    same = '{"city": "Almaty", "module": "academic"}'
+    client = ScriptedClient(
+        response(tool_calls=[("find_test_sessions", same)]),
+        response(tool_calls=[("find_test_sessions", '{"module": "academic",  "city": "Almaty"}')]),  # same, other order
+        response(answer_json(answer="See the sessions above.", tools_used=["find_test_sessions"])),
+    )
+    res = run("Academic tests in Almaty?", client, tmp_path)
+    assert [t.get("repeated", False) for t in res.trace] == [False, True]
+    assert "already called" in res.trace[1]["result"]["error"]
+    log = (tmp_path / "tool_calls.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(log) == 2 and json.loads(log[1])["repeated"] is True
+
+
+def test_repeated_failures_stop_early_with_needs_human(tmp_path):
+    client = ScriptedClient(
+        response(tool_calls=[("book_test", "{}")]),
+        response(tool_calls=[("calculate_change_fee", '{"session_id": "XXX", "action": "transfer"}')]),
+        response(answer_json(answer="I cannot do this.", needs_human=False)),
+    )
+    res = run("Book and move my test", client, tmp_path)
+    assert res.stop_reason == "tool_failures" and res.rounds == 2 and res.model_calls == 3
+    assert "keep failing" in client.requests[-1]["messages"][-1]["content"]
+    assert res.answer["needs_human"] is True
+
+
+def test_one_successful_call_resets_the_failure_counter(tmp_path):
+    client = ScriptedClient(
+        response(tool_calls=[("find_test_sessions", '{"city": "Taraz"}')]),             # fails
+        response(tool_calls=[("find_test_sessions", '{"city": "Shymkent"}')]),          # works
+        response(tool_calls=[("estimate_results_date", '{"session_id": "SHY-9999-PB"}')]),  # fails
+        response(answer_json(answer="Shymkent has sessions.", tools_used=["find_test_sessions"])),
+    )
+    res = run("Taraz or Shymkent?", client, tmp_path)
+    assert res.stop_reason == "answered" and res.rounds == 3
+
+
+def test_invalid_limits_are_refused():
+    import pytest
+    with pytest.raises(ValueError):
+        run_agent("x", client=ScriptedClient(), settings=SETTINGS, max_rounds=0)
+
+
+def test_prompt_v3_requires_checking_ids_and_cities_with_a_tool():
+    # Real run, week 14: for "ALA-9999-CD" the model said "not found" without calling any tool.
+    from ielts_agent.prompts import system_prompt_v3
+    prompt = system_prompt_v3(TODAY, max_rounds=4)
+    assert "at most 4 tool rounds" in prompt
+    assert "never say from memory that a session or a city does not exist" in prompt

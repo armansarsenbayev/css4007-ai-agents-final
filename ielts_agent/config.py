@@ -21,6 +21,11 @@ PRICE_OUT = 1.20 / 1e6
 REQUEST_TIMEOUT_SECONDS = 60
 SDK_MAX_RETRIES = 3  # the OpenAI SDK retries timeouts, 429 and 5xx with exponential back-off
 
+# Agent loop limits (week 14). The longest chain in the example requests needs 2 tool rounds
+# (find_test_sessions -> estimate_results_date); 4 leaves room to fix one wrong call per step.
+MAX_TOOL_ROUNDS = 4      # model replies with tool calls per question
+MAX_FAILED_ROUNDS = 2    # stop early if every call failed in this many rounds in a row
+
 
 @dataclass(frozen=True)
 class Settings:
